@@ -3,7 +3,7 @@ use dnsguard::handler::{handle_query, State};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use std::{path::{Path, PathBuf}};
+use std::{collections::VecDeque, path::{Path, PathBuf}};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -55,6 +55,11 @@ async fn main() -> Result<()> {
         filter_reload_failures: std::sync::atomic::AtomicU64::new(0),
         list_downloads: std::sync::atomic::AtomicU64::new(0),
         list_download_failures: std::sync::atomic::AtomicU64::new(0),
+        queries_total: std::sync::atomic::AtomicU64::new(0),
+        blocked_total: std::sync::atomic::AtomicU64::new(0),
+        allowed_total: std::sync::atomic::AtomicU64::new(0),
+        recent_log: std::sync::Mutex::new(VecDeque::new()),
+        temp_allow: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let config_dir = config_path.map(|p| p.parent().unwrap_or(Path::new(".")).to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let allow_path = config.allowlist.as_ref().map(|p| if p.is_absolute() { p.clone() } else { config_dir.join(p) });
@@ -191,6 +196,16 @@ async fn main() -> Result<()> {
 
     let tcp_listener = TcpListener::bind(config.listen).await.context("binding TCP listener")?;
     info!(address = %tcp_listener.local_addr()?, "DNSGuard TCP listener started");
+
+    let api_state = state.clone();
+    tokio::spawn(async move {
+        let api_listener = match TcpListener::bind("127.0.0.1:8080").await {
+            Ok(l) => l,
+            Err(e) => { tracing::warn!(error = %e, "HTTP API failed to start"); return; }
+        };
+        info!(address = %api_listener.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| "unknown".into()), "HTTP API started");
+        axum::serve(api_listener, dnsguard::api::router(api_state)).await.ok();
+    });
 
     let mut packet = [0_u8; 4096];
     loop {

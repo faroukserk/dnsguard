@@ -1,3 +1,4 @@
+pub mod api;
 pub mod cache;
 pub mod config;
 pub mod downloader;
@@ -12,6 +13,7 @@ pub mod testing {
     use crate::filter::Filter;
     use crate::handler::State;
     use std::sync::Arc;
+use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
     use tokio::sync::Semaphore;
 
@@ -28,6 +30,11 @@ pub mod testing {
             filter_reload_failures: AtomicU64::new(0),
             list_downloads: AtomicU64::new(0),
             list_download_failures: AtomicU64::new(0),
+            queries_total: AtomicU64::new(0),
+            blocked_total: AtomicU64::new(0),
+            allowed_total: AtomicU64::new(0),
+            recent_log: std::sync::Mutex::new(VecDeque::new()),
+            temp_allow: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 }

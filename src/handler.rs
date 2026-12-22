@@ -9,6 +9,7 @@ use tokio::sync::Semaphore;
 
 use arc_swap::ArcSwap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
 pub struct State {
     pub upstreams: Vec<SocketAddr>,
     pub timeout_ms: u64,
@@ -21,6 +22,46 @@ pub struct State {
     pub filter_reload_failures: AtomicU64,
     pub list_downloads: AtomicU64,
     pub list_download_failures: AtomicU64,
+    pub queries_total: AtomicU64,
+    pub blocked_total: AtomicU64,
+    pub allowed_total: AtomicU64,
+    pub recent_log: std::sync::Mutex<VecDeque<LogEntry>>,
+    pub temp_allow: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+}
+
+pub struct LogEntry {
+    pub time: std::time::SystemTime,
+    pub name: String,
+    pub qtype: u16,
+    pub action: &'static str,
+}
+
+impl State {
+    pub fn add_temp_allow(&self, name: &str, secs: u64) {
+        let mut map = self.temp_allow.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(name.trim_end_matches('.').to_lowercase(), secs);
+    }
+    pub fn is_temp_allowed(&self, name: &str) -> bool {
+        let mut map = self.temp_allow.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if let Some(end) = map.get(&name.trim_end_matches('.').to_lowercase()) {
+            if now < *end { return true; }
+            map.remove(&name.trim_end_matches('.').to_lowercase());
+        }
+        false
+    }
+    pub fn log_query(&self, name: &str, qtype: u16, action: &'static str) {
+        self.queries_total.fetch_add(1, Ordering::Relaxed);
+        match action {
+            "blocked" => { self.blocked_total.fetch_add(1, Ordering::Relaxed); }
+            "allowed" => { self.allowed_total.fetch_add(1, Ordering::Relaxed); }
+            _ => {}
+        }
+        if let Ok(mut log) = self.recent_log.lock() {
+            if log.len() >= 200 { log.pop_front(); }
+            log.push_back(LogEntry { time: std::time::SystemTime::now(), name: name.to_string(), qtype, action });
+        }
+    }
 }
 
 impl State {
@@ -76,7 +117,13 @@ pub async fn handle_query(bytes: &[u8], state: &State) -> Option<Vec<u8>> {
     let qtype = u16::from(question.query_type());
 
     // filter
-    if let Some(resp) = state.filter.load().blocked_response(bytes) { return Some(resp); }
+    let temp_allowed = state.is_temp_allowed(&name);
+    if temp_allowed {
+        state.log_query(&name, qtype, "allowed");
+    } else if let Some(resp) = state.filter.load().blocked_response(bytes) {
+        state.log_query(&name, qtype, "blocked");
+        return Some(resp);
+    }
 
     // cache
     let key = CacheKey { name: name.clone(), record_type: qtype };
@@ -92,7 +139,7 @@ pub async fn handle_query(bytes: &[u8], state: &State) -> Option<Vec<u8>> {
         tracing::debug!(len = resp_bytes.len(), answers = rmsg.answers.len(), chain = ?crate::filter::names_in_chain(&rmsg), "upstream reply");
         for n in crate::filter::names_in_chain(&rmsg) {
             let lower = n.to_string().trim_end_matches('.').to_lowercase();
-            if state.filter.load().is_blocked(&lower) {
+            if !temp_allowed && state.filter.load().is_blocked(&lower) {
                 // don't cache; return blocked response for original query
                 if let Some(resp) = state.filter.load().forced_blocked_response(bytes) { return Some(resp); }
             }
