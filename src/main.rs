@@ -199,7 +199,7 @@ async fn main() -> Result<()> {
 
     let api_state = state.clone();
     tokio::spawn(async move {
-        let api_listener = match TcpListener::bind("127.0.0.1:8080").await {
+        let api_listener = match TcpListener::bind(config.api_addr).await {
             Ok(l) => l,
             Err(e) => { tracing::warn!(error = %e, "HTTP API failed to start"); return; }
         };

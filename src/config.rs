@@ -28,6 +28,8 @@ pub struct Config {
     pub allow_http: bool,
     #[serde(default = "default_poll_interval")]
     pub poll_interval_ms: u64,
+    #[serde(default = "default_api_addr")]
+    pub api_addr: std::net::SocketAddr,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +92,7 @@ fn default_tcp_idle() -> u64 { 5 }
 fn default_cache_dir() -> PathBuf { PathBuf::from("./list-cache") }
 fn default_refresh() -> u64 { 86400 }
 fn default_poll_interval() -> u64 { 5000 }
+fn default_api_addr() -> std::net::SocketAddr { "127.0.0.1:8080".parse().expect("valid api addr") }
 
 impl Default for Config {
     fn default() -> Self {
@@ -106,6 +109,7 @@ impl Default for Config {
             refresh_interval_secs: default_refresh(),
             allow_http: false,
             poll_interval_ms: default_poll_interval(),
+            api_addr: default_api_addr(),
         }
     }
 }
